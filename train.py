@@ -24,7 +24,9 @@ from src.model import MatrixFactorizationSGD
 if __name__ == "__main__":
     ratings, _ = load_data()
 
-    model = MatrixFactorizationSGD(n_factors=20, lr=0.01, reg=0.02, n_epochs=15)
+    # Settings chosen on validation data by src/evaluate.py. The served model then uses all
+    # ratings, so never score this file against them: run `python -m src.evaluate` instead.
+    model = MatrixFactorizationSGD(n_factors=50, lr=0.01, reg=0.1, n_epochs=30)
     model.fit(ratings)
 
     Path("notebooks").mkdir(exist_ok=True)

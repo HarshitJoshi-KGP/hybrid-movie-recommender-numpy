@@ -1,128 +1,91 @@
-# app.py
-import pickle
+"""Streamlit demo. Runs on its own: the FastAPI service is not needed."""
+import json
 from pathlib import Path
 
-import streamlit as st
 import pandas as pd
+import streamlit as st
 
 from src.content_based import ContentBasedRecommender
 from src.hybrid import HybridRecommender
+from src.model import MatrixFactorizationSGD
 
-st.set_page_config(page_title="RecoSys from Scratch", layout="wide")
-st.title("🎥 Recommendation System from Scratch")
-st.markdown("**Matrix Factorization (SGD) + Content-Based Hybrid** | Portfolio Project")
+ROOT = Path(__file__).resolve().parent
+st.set_page_config(page_title="Movie recommender", page_icon="🎬", layout="wide")
 
-# Load data for display (cheap, changes rarely -> cache_data is fine)
+
 @st.cache_data
 def load_data():
-    ratings = pd.read_parquet("data/ratings.parquet")
-    movies = pd.read_parquet("data/movies.parquet")
-    return ratings, movies
+    return pd.read_parquet(ROOT / "data/ratings.parquet"), pd.read_parquet(ROOT / "data/movies.parquet")
 
-# Load models once per session -> cache_resource (not cache_data, since these
-# are stateful model objects, not serializable data)
+
 @st.cache_resource
-def load_models(ratings: pd.DataFrame, movies: pd.DataFrame):
-    mf_path = Path("src/mf_model.pkl")
-    if not mf_path.exists():
-        raise FileNotFoundError(
-            "src/mf_model.pkl not found. Run `python train.py` locally and "
-            "commit the file, or see README Training section."
-        )
-    with open(mf_path, "rb") as f:
-        mf_model = pickle.load(f)
+def load_recommender():
+    ratings, movies = load_data()
+    content = ContentBasedRecommender()
+    content.fit(movies)
+    mf = MatrixFactorizationSGD.load(str(ROOT / "src/mf_model.pkl"))
+    return HybridRecommender(mf, content, ratings, movies_path=str(ROOT / "data/movies.parquet"))
 
-    content_model = ContentBasedRecommender()
-    content_model.fit(movies)
-
-    hybrid_recommender = HybridRecommender(mf_model, content_model, ratings)
-    return hybrid_recommender
 
 ratings, movies = load_data()
-hybrid_recommender = load_models(ratings, movies)
+rec = load_recommender()
+titles = movies.sort_values("title").set_index("movie_id")["title"]
 
-# Sidebar
-st.sidebar.header("Demo Controls")
-user_id = st.sidebar.number_input("User ID", min_value=1, max_value=943, value=196)
-top_k = st.sidebar.slider("Top-K Recommendations", 5, 20, 10)
-cold_start_mode = st.sidebar.checkbox("Cold-Start Mode (New User)", value=False)
-show_explanations = st.sidebar.checkbox("Show explanations", value=False,
-                                         help="Why was each movie recommended: "
-                                              "collab/content scores, blend weight, "
-                                              "dominant latent factor, matching genres.")
+st.title("Movie recommender built from scratch")
+st.caption("Matrix factorization in NumPy, blended with genre similarity. MovieLens 100K.")
+known, new, similar, results = st.tabs(["Existing user", "New user", "Similar movies", "Results"])
 
-if st.sidebar.button("Get Recommendations"):
-    with st.spinner("Fetching recommendations..."):
-        try:
-            liked_movie_ids = [1, 2, 50] if cold_start_mode else None
+with known:
+    c1, c2 = st.columns(2)
+    user = c1.number_input("User ID", 1, int(ratings["user_id"].max()), 196)
+    k = c2.slider("How many", 5, 20, 10)
+    history = ratings[ratings["user_id"] == user].merge(movies[["movie_id", "title"]], on="movie_id")
+    left, right = st.columns([2, 3])
+    left.subheader("Rated highest")
+    left.dataframe(history.sort_values("rating", ascending=False)[["title", "rating"]].head(k), hide_index=True)
+    right.subheader("Recommended")
+    rows = []
+    for r in rec.recommend(int(user), top_k=k, explain=True):
+        e = r["explanation"]
+        rows.append({
+            "title": r["title"],
+            "ratings model": e["collaborative_score"],
+            "genre match": e["content_score"],
+            "weight on ratings": e["collaborative_weight"],
+            "shared genres": ", ".join(e.get("matching_genres", [])),
+        })
+    right.dataframe(pd.DataFrame(rows), hide_index=True)
+    right.caption("Movies this user has already rated are left out.")
 
-            recs = hybrid_recommender.recommend(
-                user_id=user_id,
-                top_k=top_k,
-                liked_movies_for_coldstart=liked_movie_ids,
-                explain=show_explanations and not cold_start_mode,
-                # Cold-start recs come from ContentBasedRecommender directly,
-                # which doesn't build the same explanation dict -- keep the
-                # toggle honest rather than silently ignoring it.
-            )
-
-            col1, col2 = st.columns(2)
-
-            with col1:
-                st.subheader("Your Input History (Sample)")
-                user_history = ratings[ratings['user_id'] == user_id].head(5)
-                if not user_history.empty:
-                    hist = user_history.merge(movies, on='movie_id')
-                    st.dataframe(hist[['title', 'rating']], hide_index=True)
-                else:
-                    st.info("New user - Cold Start Active")
-
-            with col2:
-                st.subheader("🟢 Top Recommendations")
-                if recs:
-                    if show_explanations and not cold_start_mode:
-                        for r in recs:
-                            exp = r.get('explanation', {})
-                            with st.expander(f"{r['title']}"):
-                                c1, c2, c3 = st.columns(3)
-                                c1.metric("Collab score", exp.get('collaborative_score'))
-                                c2.metric("Content score", exp.get('content_score'))
-                                c3.metric("Collab weight", exp.get('collaborative_weight'))
-                                factor = exp.get('dominant_latent_factor')
-                                if factor:
-                                    st.caption(f"Dominant latent factor: #{factor['index']} "
-                                               f"(contribution {factor['contribution']})")
-                                genres = exp.get('matching_genres')
-                                if genres:
-                                    st.caption(f"Shared genres with your taste profile: {', '.join(genres)}")
-                    else:
-                        rec_df = pd.DataFrame(recs)[['movie_id', 'title']]
-                        st.dataframe(rec_df, hide_index=True)
-                        if cold_start_mode and show_explanations:
-                            st.caption("Explanations aren't available for cold-start "
-                                       "recommendations (no MF signal exists yet for a new user).")
-                else:
-                    st.warning("No recommendations returned")
-
-        except Exception as e:
-            st.error(f"Recommendation error: {e}")
-
-st.markdown("---")
-st.subheader("🎯 Find Similar Movies")
-st.caption("Item-to-item content similarity (genres + year) -- independent of any user, "
-           "like a 'more like this' widget on a movie's own page.")
-
-movie_options = movies[['movie_id', 'title']].sort_values('title')
-selected_title = st.selectbox("Pick a movie", movie_options['title'])
-if st.button("Find Similar"):
-    selected_id = int(movie_options.loc[movie_options['title'] == selected_title, 'movie_id'].iloc[0])
-    similar = hybrid_recommender.content_model.get_similar_movies(selected_id, top_k=8)
-    if similar:
-        st.dataframe(pd.DataFrame(similar), hide_index=True)
+with new:
+    st.write("Someone with no ratings yet. Pick a few movies they like.")
+    liked = st.multiselect("Liked movies", titles.index, default=[50, 172], format_func=titles.get)
+    if liked:
+        recs = rec.content_model.recommend_for_new_user([int(m) for m in liked], 10 + len(liked))
+        recs = [r for r in recs if r["movie_id"] not in liked][:10]
+        st.dataframe(pd.DataFrame(recs)[["title"]], hide_index=True)
     else:
-        st.warning("No similar movies found")
+        st.info("Pick at least one movie.")
 
-st.markdown("---")
-st.info("**Key Features Demonstrated**: SGD Matrix Factorization from scratch, "
-        "Confidence-weighted Hybrid, Cold-start fallback, Time-based eval, "
-        "Explainable recommendations, Content-based item similarity")
+with similar:
+    movie = st.selectbox("Movie", titles.index, format_func=titles.get)
+    st.dataframe(pd.DataFrame(rec.content_model.get_similar_movies(int(movie), top_k=8)), hide_index=True)
+
+with results:
+    path = ROOT / "experiments/evaluation.json"
+    if not path.exists():
+        st.info("Run `python -m src.evaluate` to create the results.")
+    else:
+        report = json.loads(path.read_text())
+        names = {
+            "per_user": "Users with history: each user's newest 20% held out",
+            "global_time": "Mostly new users: newest 20% of all ratings held out",
+        }
+        for key, label in names.items():
+            split = report["splits"][key]
+            st.subheader(label)
+            st.caption(f"{split['n_test']:,} test ratings, {split['test_ratings_from_new_users_pct']:.0f}% from users not in training")
+            st.dataframe(pd.DataFrame(split["rating"]).T.round(3))
+        st.subheader("Top-10 lists")
+        st.dataframe(pd.DataFrame(report["splits"]["per_user"]["ranking"]).T.round(3))
+        st.caption("Popularity still wins on top-10 lists. The model is better at predicting ratings than at ranking.")

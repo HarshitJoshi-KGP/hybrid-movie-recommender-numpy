@@ -105,9 +105,19 @@ class MatrixFactorizationSGD:
         return self
 
     def predict(self, user_id, movie_id):
-        """Predict rating for a user-movie pair"""
-        if user_id not in self.user_map or movie_id not in self.item_map:
-            return self.global_bias  # cold-start fallback
+        """Predict rating for a user-movie pair.
+
+        If only one side is known, use its learned bias: a new user still gets
+        a movie's usual rating instead of the global average for every movie.
+        """
+        known_user, known_item = user_id in self.user_map, movie_id in self.item_map
+        if not (known_user and known_item):
+            pred = self.global_bias
+            if known_user:
+                pred = pred + self.user_bias[self.user_map[user_id]]
+            if known_item:
+                pred = pred + self.item_bias[self.item_map[movie_id]]
+            return np.clip(pred, 1.0, 5.0)
 
         u = self.user_map[user_id]
         i = self.item_map[movie_id]

@@ -1,0 +1,91 @@
+{
+  "chosen_params": {
+    "n_factors": 50,
+    "reg": 0.1,
+    "n_epochs": 30
+  },
+  "tuning": [
+    {
+      "n_factors": 20,
+      "reg": 0.02,
+      "n_epochs": 15,
+      "val_RMSE": 0.9710170530410519
+    },
+    {
+      "n_factors": 20,
+      "reg": 0.1,
+      "n_epochs": 15,
+      "val_RMSE": 0.9730399845850543
+    },
+    {
+      "n_factors": 20,
+      "reg": 0.1,
+      "n_epochs": 30,
+      "val_RMSE": 0.9557549734073166
+    },
+    {
+      "n_factors": 50,
+      "reg": 0.1,
+      "n_epochs": 30,
+      "val_RMSE": 0.9524408913842684
+    }
+  ],
+  "splits": {
+    "per_user": {
+      "n_train": 79619,
+      "n_test": 20381,
+      "test_ratings_from_new_users_pct": 0.0,
+      "rating": {
+        "Global average": {
+          "RMSE": 1.207873864025802,
+          "MAE": 1.0038982924466866
+        },
+        "Item average": {
+          "RMSE": 1.0741542229315486,
+          "MAE": 0.8591925472958597
+        },
+        "Matrix factorization": {
+          "RMSE": 0.9708660578504131,
+          "MAE": 0.7696791124268209
+        },
+        "Hybrid (MF + content)": {
+          "RMSE": 0.9936254339453389,
+          "MAE": 0.7877880355011755
+        }
+      },
+      "ranking": {
+        "Most popular": {
+          "Precision@10": 0.07850055126791623,
+          "NDCG@10": 0.09931244675355215
+        },
+        "Hybrid (MF + content)": {
+          "Precision@10": 0.042557883131201756,
+          "NDCG@10": 0.047130398903487775
+        }
+      }
+    },
+    "global_time": {
+      "n_train": 80000,
+      "n_test": 20000,
+      "test_ratings_from_new_users_pct": 85.24000000000001,
+      "rating": {
+        "Global average": {
+          "RMSE": 1.1189874622286884,
+          "MAE": 0.9476534625
+        },
+        "Item average": {
+          "RMSE": 1.036646980722113,
+          "MAE": 0.8313656136504723
+        },
+        "Matrix factorization": {
+          "RMSE": 1.0192039006394917,
+          "MAE": 0.8187650876289344
+        },
+        "Hybrid (MF + content)": {
+          "RMSE": 1.0198081554645826,
+          "MAE": 0.8192834206696848
+        }
+      }
+    }
+  }
+}

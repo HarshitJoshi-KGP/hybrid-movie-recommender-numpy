@@ -30,6 +30,8 @@ class HybridRecommender:
         self.user_interaction_count = ratings_df.groupby('user_id').size().to_dict()
         self.item_interaction_count = ratings_df.groupby('movie_id').size().to_dict()
 
+        self._seen_by_user = ratings_df.groupby('user_id')['movie_id'].agg(frozenset).to_dict()
+
         # Precompute each user's content taste profile once (average genre
         # vector of movies they rated >= 4) instead of recomputing it inside
         # the per-item loop.
@@ -131,8 +133,10 @@ class HybridRecommender:
         return weight * collab_score + (1 - weight) * content_score
 
     def recommend(self, user_id: int, top_k: int = 10, liked_movies_for_coldstart: list = None,
-                  explain: bool = False):
+                  explain: bool = False, exclude_seen: bool = True):
         """Main recommendation method with hybrid cold-start.
+
+        exclude_seen: skip movies the user has already rated (default).
 
         explain: when True, each result also carries an 'explanation' dict
         (see explain_recommendation) covering the collab/content scores,
@@ -146,8 +150,11 @@ class HybridRecommender:
         profile_vector = self._get_user_profile(user_id)
 
         # Get collaborative candidates
+        seen = self._seen_by_user.get(user_id, frozenset()) if exclude_seen else frozenset()
         candidates = []
         for movie_id in self.mf_model.item_map.keys():
+            if movie_id in seen:
+                continue
             pred = self.mf_model.predict(user_id, movie_id)
             candidates.append((movie_id, pred))
 

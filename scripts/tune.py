@@ -30,7 +30,7 @@ from itertools import product
 from pathlib import Path
 
 from data.preprocess import load_data
-from src.evaluate import compute_rating_metrics, time_based_split
+from src.evaluate import per_user_split, rating_metrics
 from src.model import MatrixFactorizationSGD
 
 LOG_PATH = Path("experiments/experiment_log.csv")
@@ -47,7 +47,8 @@ GRID = {
 
 def run_grid(n_epochs: int, grid: dict = GRID, log_path: Path = LOG_PATH):
     ratings, _ = load_data()
-    train, val = time_based_split(ratings, test_ratio=0.2)
+    # Tune inside the training part, so the test ratings stay untouched.
+    train, val = per_user_split(per_user_split(ratings)[0])
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not log_path.exists()
@@ -74,7 +75,7 @@ def run_grid(n_epochs: int, grid: dict = GRID, log_path: Path = LOG_PATH):
 
             y_true = val["rating"].to_numpy()
             y_pred = [model.predict(u, m) for u, m in zip(val["user_id"], val["movie_id"])]
-            metrics = compute_rating_metrics(y_true, y_pred)
+            metrics = rating_metrics(y_true, y_pred)
 
             row = [
                 time.strftime("%Y-%m-%d %H:%M:%S"),

@@ -1,140 +1,140 @@
-# src/evaluate.py
-import pandas as pd
+"""Offline evaluation on ratings the model has never seen.
+
+    python -m src.evaluate
+
+The model is refitted here on the training part only. src/mf_model.pkl, which the
+app serves, is trained on all ratings and must never be scored against them.
+
+Two splits, because they answer different questions:
+
+* per_user: each user's newest 20% of ratings are held out. Every user has history,
+  so this measures personalisation.
+* global_time: the newest 20% of all ratings are held out. Most test users are new,
+  so this measures cold start.
+
+Hyper-parameters are chosen on a validation part cut from the per_user training data.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
 import numpy as np
-from sklearn.metrics import mean_absolute_error, mean_squared_error
+import pandas as pd
+
+GRID = [
+    {"n_factors": 20, "reg": 0.02, "n_epochs": 15},  # the original setting
+    {"n_factors": 20, "reg": 0.1, "n_epochs": 15},
+    {"n_factors": 20, "reg": 0.1, "n_epochs": 30},
+    {"n_factors": 50, "reg": 0.1, "n_epochs": 30},
+]
+OUT = Path("experiments/evaluation.json")
 
 
-def time_based_split(ratings_df: pd.DataFrame, test_ratio=0.2):
-    """More realistic split: train on older ratings, test on newer"""
-    ratings_sorted = ratings_df.sort_values('timestamp')
-    split_idx = int(len(ratings_sorted) * (1 - test_ratio))
-
-    train = ratings_sorted.iloc[:split_idx].copy()
-    test = ratings_sorted.iloc[split_idx:].copy()
-
-    print(f"Time-based split: Train {len(train):,} ratings | Test {len(test):,} ratings")
-    print(f"Train period: {pd.to_datetime(train['timestamp'], unit='s').min()} to {pd.to_datetime(train['timestamp'], unit='s').max()}")
-    return train, test
+def time_based_split(ratings: pd.DataFrame, test_ratio: float = 0.2):
+    """Oldest ratings train, newest ratings test."""
+    ordered = ratings.sort_values("timestamp", kind="stable")
+    cut = int(len(ordered) * (1 - test_ratio))
+    return ordered.iloc[:cut].copy(), ordered.iloc[cut:].copy()
 
 
-def compute_rating_metrics(y_true, y_pred):
-    """RMSE, MAE for rating prediction"""
-    rmse = np.sqrt(mean_squared_error(y_true, y_pred))
-    mae = mean_absolute_error(y_true, y_pred)
-    return {'RMSE': rmse, 'MAE': mae}
+def per_user_split(ratings: pd.DataFrame, test_ratio: float = 0.2):
+    """Hold out each user's newest ratings."""
+    ordered = ratings.sort_values(["user_id", "timestamp"], kind="stable")
+    position = ordered.groupby("user_id").cumcount()
+    size = ordered.groupby("user_id")["movie_id"].transform("size")
+    is_test = position >= np.floor(size * (1 - test_ratio))
+    return ordered[~is_test].copy(), ordered[is_test].copy()
 
 
-def precision_at_k(recommended, relevant, k=10):
-    """Precision@K. Denominator is always k (standard definition) rather than
-    min(k, len(rec_set)), which understated the penalty when fewer than k
-    unique items were returned."""
-    rec_set = set(recommended[:k])
-    rel_set = set(relevant)
-    return len(rec_set & rel_set) / k
+def rating_metrics(y_true, y_pred) -> dict:
+    err = np.asarray(y_true, float) - np.asarray(y_pred, float)
+    return {"RMSE": float(np.sqrt(np.mean(err**2))), "MAE": float(np.mean(np.abs(err)))}
 
 
-def ndcg_at_k(recommended, relevant, k=10):
-    """NDCG@K (simplified)"""
-    dcg = 0.0
-    idcg = 0.0
-    for i, item in enumerate(recommended[:k]):
-        if item in relevant:
-            dcg += 1.0 / np.log2(i + 2)
-    for i in range(min(k, len(relevant))):
-        idcg += 1.0 / np.log2(i + 2)
-    return dcg / idcg if idcg > 0 else 0.0
+def precision_at_k(recommended, relevant, k=10) -> float:
+    return len(set(recommended[:k]) & set(relevant)) / k
 
 
-class Evaluator:
-    def __init__(self, mf_model, hybrid_recommender, ratings_df):
-        self.mf_model = mf_model
-        self.hybrid = hybrid_recommender
-        self.ratings_df = ratings_df
-
-    def evaluate_baselines(self, test_df: pd.DataFrame):
-        results = {}
-
-        # Baseline 1: Global Average
-        global_avg = self.ratings_df['rating'].mean()
-        y_pred_global = [global_avg] * len(test_df)
-        results['Global Average'] = compute_rating_metrics(test_df['rating'], y_pred_global)
-
-        # Baseline 2: Item Popularity (mean rating per item)
-        item_means = self.ratings_df.groupby('movie_id')['rating'].mean()
-        y_pred_item = test_df['movie_id'].map(item_means).fillna(global_avg)
-        results['Item Popularity'] = compute_rating_metrics(test_df['rating'], y_pred_item)
-
-        # Baseline 3: Pure MF (collaborative)
-        y_pred_mf = []
-        for _, row in test_df.iterrows():
-            pred = self.mf_model.predict(row['user_id'], row['movie_id'])
-            y_pred_mf.append(pred)
-        results['Matrix Factorization (MF)'] = compute_rating_metrics(test_df['rating'], y_pred_mf)
-
-        # Baseline 4: Hybrid (MF + content, confidence-weighted)
-        # Previously this row just re-ran the MF prediction loop ("for eval we
-        # can use MF + content boost later") so the reported Hybrid numbers
-        # were actually pure-MF numbers. It now calls the hybrid model's own
-        # predict_rating(), which blends in the content-based score.
-        y_pred_hybrid = []
-        for _, row in test_df.iterrows():
-            try:
-                pred = self.hybrid.predict_rating(row['user_id'], row['movie_id'])
-            except Exception:
-                pred = global_avg
-            y_pred_hybrid.append(pred)
-        results['Hybrid (MF + Content)'] = compute_rating_metrics(test_df['rating'], y_pred_hybrid)
-
-        # Convert to DataFrame for nice display
-        df_results = pd.DataFrame(results).T
-        print("\n=== Rating Prediction Metrics ===")
-        print(df_results.round(4))
-
-        return df_results
-
-    def evaluate_ranking(self, test_df: pd.DataFrame, k=10):
-        """Ranking metrics - more important for real recommenders"""
-        print(f"\nComputing ranking metrics @K={k} (this may take a moment)...")
-
-        user_groups = test_df.groupby('user_id')
-        precisions = []
-        ndcgs = []
-
-        for user_id, group in user_groups:
-            if len(group) < 5:  # skip users with too few test ratings
-                continue
-
-            # Get ground truth relevant items
-            relevant = group['movie_id'].tolist()
-
-            # Get recommendations from hybrid
-            recs = self.hybrid.recommend(user_id=user_id, top_k=k * 2)
-            recommended = [r['movie_id'] for r in recs]
-
-            precisions.append(precision_at_k(recommended, relevant, k))
-            ndcgs.append(ndcg_at_k(recommended, relevant, k))
-
-        print(f"Avg Precision@{k}: {np.mean(precisions):.4f}")
-        print(f"Avg NDCG@{k}: {np.mean(ndcgs):.4f}")
-
-        return {'Precision@K': np.mean(precisions), 'NDCG@K': np.mean(ndcgs)}
+def ndcg_at_k(recommended, relevant, k=10) -> float:
+    relevant = set(relevant)
+    dcg = sum(1 / np.log2(i + 2) for i, m in enumerate(recommended[:k]) if m in relevant)
+    ideal = sum(1 / np.log2(i + 2) for i in range(min(k, len(relevant))))
+    return dcg / ideal if ideal else 0.0
 
 
-# Quick run
-if __name__ == "__main__":
+def evaluate_ratings(train, test, mf, hybrid) -> dict:
+    """Every baseline is computed from the training ratings only."""
+    mean = train["rating"].mean()
+    item_mean = test["movie_id"].map(train.groupby("movie_id")["rating"].mean()).fillna(mean)
+    pairs = list(zip(test["user_id"], test["movie_id"]))
+    y = test["rating"]
+    return {
+        "Global average": rating_metrics(y, np.full(len(test), mean)),
+        "Item average": rating_metrics(y, item_mean),
+        "Matrix factorization": rating_metrics(y, [mf.predict(u, m) for u, m in pairs]),
+        "Hybrid (MF + content)": rating_metrics(y, [hybrid.predict_rating(u, m) for u, m in pairs]),
+    }
+
+
+def evaluate_ranking(train, test, hybrid, k=10, like=4) -> dict:
+    """Top-k over movies the user has not rated in training. Relevant = rated >= like in test."""
+    popular = train["movie_id"].value_counts().index.tolist()
+    seen = train.groupby("user_id")["movie_id"].agg(set).to_dict()
+    scores = {"Most popular": [], "Hybrid (MF + content)": []}
+    for user, group in test[test["rating"] >= like].groupby("user_id"):
+        if user not in seen:
+            continue
+        relevant = group["movie_id"].tolist()
+        lists = {
+            "Most popular": [m for m in popular if m not in seen[user]][:k],
+            "Hybrid (MF + content)": [r["movie_id"] for r in hybrid.recommend(user, top_k=k)],
+        }
+        for name, recs in lists.items():
+            scores[name].append((precision_at_k(recs, relevant, k), ndcg_at_k(recs, relevant, k)))
+    return {
+        name: {f"Precision@{k}": float(np.mean([p for p, _ in v])), f"NDCG@{k}": float(np.mean([n for _, n in v]))}
+        for name, v in scores.items()
+    }
+
+
+def main():
     from data.preprocess import load_data
-    from src.model import MatrixFactorizationSGD
     from src.content_based import ContentBasedRecommender
     from src.hybrid import HybridRecommender
+    from src.model import MatrixFactorizationSGD
 
     ratings, movies = load_data()
-    train, test = time_based_split(ratings)
+    content = ContentBasedRecommender()
+    content.fit(movies)
+    train, test = per_user_split(ratings)
 
-    mf_model = MatrixFactorizationSGD.load("src/mf_model.pkl")
-    content_model = ContentBasedRecommender()
-    content_model.fit(movies)
-    hybrid = HybridRecommender(mf_model, content_model, train)
+    fit_part, val = per_user_split(train)
+    tuning = []
+    for params in GRID:
+        mf = MatrixFactorizationSGD(lr=0.01, **params).fit(fit_part)
+        preds = [mf.predict(u, m) for u, m in zip(val["user_id"], val["movie_id"])]
+        tuning.append({**params, "val_RMSE": rating_metrics(val["rating"], preds)["RMSE"]})
+        print(tuning[-1])
+    best = min(tuning, key=lambda r: r["val_RMSE"])
+    params = {k: v for k, v in best.items() if k != "val_RMSE"}
 
-    evaluator = Evaluator(mf_model, hybrid, ratings)
-    evaluator.evaluate_baselines(test)
-    evaluator.evaluate_ranking(test, k=10)
+    report = {"chosen_params": params, "tuning": tuning, "splits": {}}
+    for name, (tr, te) in {"per_user": (train, test), "global_time": time_based_split(ratings)}.items():
+        mf = MatrixFactorizationSGD(lr=0.01, **params).fit(tr)
+        hybrid = HybridRecommender(mf, content, tr)
+        report["splits"][name] = {
+            "n_train": len(tr),
+            "n_test": len(te),
+            "test_ratings_from_new_users_pct": float(100 * (~te["user_id"].isin(tr["user_id"])).mean()),
+            "rating": evaluate_ratings(tr, te, mf, hybrid),
+        }
+        if name == "per_user":
+            report["splits"][name]["ranking"] = evaluate_ranking(tr, te, hybrid)
+    OUT.parent.mkdir(exist_ok=True)
+    OUT.write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
