@@ -25,9 +25,6 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
-      - name: Preprocess data (downloads MovieLens 100K)
-        run: python -m data.preprocess
-
       - name: Run unit tests
         run: pytest -v
         # test_api_integration.py is skipped automatically here -- it needs
