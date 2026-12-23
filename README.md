@@ -1,6 +1,7 @@
 # Hybrid Movie Recommender from Scratch
 
 [![CI](https://github.com/HarshitJoshi-KGP/hybrid-movie-recommender-numpy/actions/workflows/ci.yml/badge.svg)](https://github.com/HarshitJoshi-KGP/hybrid-movie-recommender-numpy/actions/workflows/ci.yml)
+[![Live demo](https://img.shields.io/badge/demo-Streamlit-ff4b4b.svg)](https://lb7ay6fzz87pnhyvi5jnmc.streamlit.app/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 Recommends movies by combining what similar users liked with what each movie is about. The core
